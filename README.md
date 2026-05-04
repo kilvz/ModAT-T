@@ -1,4 +1,4 @@
-# ModAT-T (Huawei Modem AT Terminal & SMS Controller)
+# ModAT-T (Modem AT Terminal & SMS Controller)
 
 **ModAT-T** is a professional, robust graphical desktop application built with Python and Tkinter designed to interface with Huawei Modems and other compatible AT-command devices. It serves as a unified dashboard for SMS management, real-time network diagnostics, and advanced modem control via an interactive AT terminal.
 
