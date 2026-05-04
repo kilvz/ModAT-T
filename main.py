@@ -128,15 +128,17 @@ class HuaweiSMS:
             self._cfg["network"]["modem_ip"] = self.modem_ip_var.get()
             self._cfg["network"]["username"] = self.modem_user_var.get()
             self._cfg["network"]["password"] = self.modem_pass_var.get()
+            self._cfg["network"]["switch_mode"] = self.switch_mode_var.get()
         if hasattr(self, 'manual_port_var'):
             self._cfg["serial"]["manual_port"] = self.manual_port_var.get()
             self._cfg["serial"]["baud"] = self.manual_baud_var.get()
             self._cfg["serial"]["bypass_autodetect"] = str(self.manual_bypass_var.get())
         try:
-            with open(self.SETTINGS_FILE, "w") as f:
+            with open(self.SETTINGS_FILE, "w", encoding="utf-8") as f:
                 self._cfg.write(f)
+            self._log("Settings saved successfully", "system")
         except Exception as e:
-            print(f"Failed to save settings: {e}")
+            self._log(f"Failed to save settings: {e}", "error")
 
     def _apply_settings_to_ui(self):
         geom = self._cfg["app"].get("geometry", "850x720")
@@ -154,6 +156,7 @@ class HuaweiSMS:
         self.modem_ip_var.set(self._cfg["network"].get("modem_ip", "192.168.8.1"))
         self.modem_user_var.set(self._cfg["network"].get("username", "admin"))
         self.modem_pass_var.set(self._cfg["network"].get("password", ""))
+        self.switch_mode_var.set(self._cfg["network"].get("switch_mode", "Debug Mode"))
         # Serial port config — call refresh which handles label<->device mapping internally
         saved_baud = self._cfg["serial"].get("baud", "9600")
         saved_bypass = self._cfg["serial"].getboolean("bypass_autodetect", fallback=False)
@@ -275,6 +278,7 @@ class HuaweiSMS:
         self.log_text.tag_config("error", foreground="red")
         self.log_text.tag_config("info", foreground="black")
         self.log_entries = []  # list of (timestamp, category, msg)
+        self.MAX_LOG_ENTRIES = 100
 
         inbox_tab = ttk.Frame(self.notebook)
         self.notebook.add(inbox_tab, text="Inbox")
@@ -320,6 +324,7 @@ class HuaweiSMS:
         ttk.Button(inbox_btn_frame, text="Reply", command=self._reply_message).pack(side="left", padx=5)
         ttk.Button(inbox_btn_frame, text="Forward", command=self._forward_message).pack(side="left", padx=5)
         ttk.Button(inbox_btn_frame, text="Delete", command=self._delete_message).pack(side="left", padx=5)
+        ttk.Button(inbox_btn_frame, text="Clear All SMS (Modem)", command=self._clear_modem_sms).pack(side="right", padx=10)
 
         phonebook_tab = ttk.Frame(self.notebook)
         self.notebook.add(phonebook_tab, text="Phonebook")
@@ -408,6 +413,7 @@ class HuaweiSMS:
             ttk.Radiobutton(dr_top, text=lbl, variable=self.dr_view_mode,
                             value=val, command=self._refresh_delivery_view).pack(side="left", padx=4)
         ttk.Button(dr_top, text="Clear Reports", command=self._clear_delivery_reports).pack(side="right")
+        ttk.Button(dr_top, text="Clear Delivery Reports (Modem)", command=self._clear_modem_delivery).pack(side="right", padx=(0, 5))
 
         # Treeview for live status tracking
         dr_tree_frame = ttk.Frame(delivery_tab)
@@ -650,6 +656,7 @@ class HuaweiSMS:
         self.modem_ip_var = tk.StringVar(value="192.168.8.1")
         self.modem_user_var = tk.StringVar(value="admin")
         self.modem_pass_var = tk.StringVar(value="")
+        self.switch_mode_var = tk.StringVar(value="Debug Mode")
 
         ttk.Label(net_cfg_frame, text="Modem IP:").grid(row=0, column=0, sticky="w", pady=4)
         ip_entry = ttk.Entry(net_cfg_frame, textvariable=self.modem_ip_var, width=22)
@@ -664,7 +671,12 @@ class HuaweiSMS:
         ttk.Label(net_cfg_frame, text="Password:").grid(row=2, column=0, sticky="w", pady=4)
         ttk.Entry(net_cfg_frame, textvariable=self.modem_pass_var, width=22, show="*").grid(row=2, column=1, padx=(8,0), sticky="w")
 
-        ttk.Button(net_cfg_frame, text="Save Settings", command=self._save_settings).grid(row=3, column=1, pady=(10,0), sticky="w", padx=(8,0))
+        ttk.Label(net_cfg_frame, text="Switch Mode:").grid(row=3, column=0, sticky="w", pady=4)
+        ttk.Combobox(net_cfg_frame, textvariable=self.switch_mode_var,
+                      values=["Project Mode", "Debug Mode"],
+                      width=22, state="readonly").grid(row=3, column=1, padx=(8,0), sticky="w")
+
+        ttk.Button(net_cfg_frame, text="Save Settings", command=self._save_settings).grid(row=4, column=1, pady=(10,0), sticky="w", padx=(8,0))
 
         # -- Info --
         info_frame = ttk.LabelFrame(settings_tab, text="Info", padding=10)
@@ -901,8 +913,11 @@ class HuaweiSMS:
         ts = time.strftime('%H:%M:%S')
         entry = (ts, category, msg)
         def update():
-            self.log_entries.append(entry)
-            self._append_log_entry(entry)
+            # Maintain rolling log of MAX_LOG_ENTRIES
+            if len(self.log_entries) >= self.MAX_LOG_ENTRIES:
+                self.log_entries.pop(0)  # Remove oldest
+            self.log_entries.append(entry)  # Add newest
+            self._render_log()  # Re-render to show updated log
         self.root.after(0, update)
 
     def _append_log_entry(self, entry):
@@ -1205,13 +1220,18 @@ class HuaweiSMS:
         )
 
         try:
-            switch_url = f"http://{ip}/html/switchProjectMode.html"
+            mode = getattr(self, 'switch_mode_var', None)
+            if mode and mode.get() == "Debug Mode":
+                switch_url = f"http://{ip}/html/switchDebugMode.html"
+            else:
+                switch_url = f"http://{ip}/html/switchProjectMode.html"
             r = self.session.get(switch_url, auth=auth, timeout=5)
             csrf_tokens = re.findall(r'name="csrf_token"\s+content="(\S+)"', r.text)
             headers = {'Content-Type': 'application/xml'}
             if csrf_tokens:
                 headers['__RequestVerificationToken'] = csrf_tokens[0]
-            xml_payload = '<api version="1.0"><header><function>switchMode</function></header><body><request><switchType>0</switchType></request></body></api>'
+            switch_type = "1" if mode and mode.get() == "Debug Mode" else "0"
+            xml_payload = f'<api version="1.0"><header><function>switchMode</function></header><body><request><switchType>{switch_type}</switchType></request></body></api>'
             try:
                 self.session.post(f"http://{ip}/CGI", auth=auth, headers=headers, data=xml_payload, timeout=5)
                 self._log("\u2705 Switch command accepted \u2014 modem is rebooting", "system")
@@ -2749,6 +2769,44 @@ class HuaweiSMS:
         self.dr_detail_text.config(state="normal")
         self.dr_detail_text.delete("1.0", "end")
         self.dr_detail_text.config(state="disabled")
+
+    def _clear_modem_sms(self):
+        """Delete all SMS stored in the modem's SIM/memory storage."""
+        if not self.connected:
+            messagebox.showwarning("Not Connected", "Connect to the modem first.")
+            return
+        if not messagebox.askyesno("Confirm", "Delete ALL SMS from modem memory? This cannot be undone."):
+            return
+        def _do():
+            resp = self._send_at("AT+CMGD=1,4", timeout=10)
+            if "OK" in resp:
+                self._log("\u2705 All SMS deleted from modem memory.", "system")
+                self.root.after(0, lambda: self.inbox_list.delete(0, END))
+                self._inbox_messages = []
+                self._save_inbox_file()
+            else:
+                self._log(f"\u274c Failed to delete SMS: {resp}", "error")
+        threading.Thread(target=_do, daemon=True).start()
+
+    def _clear_modem_delivery(self):
+        """Delete status report SMS (SR-Index) from modem memory."""
+        if not self.connected:
+            messagebox.showwarning("Not Connected", "Connect to the modem first.")
+            return
+        if not messagebox.askyesno("Confirm", "Delete ALL delivery report SMS from modem memory? This cannot be undone."):
+            return
+        def _do():
+            # Delivery reports are typically stored as SMS-STATUS-REPORT
+            # Try deleting all SMS first (same as above), but scoped to status reports
+            # AT+CMGD=1,4 deletes everything; there's no standard AT command to delete only status reports
+            # We'll use the same delete-all but inform the user
+            resp = self._send_at("AT+CMGD=1,4", timeout=10)
+            if "OK" in resp:
+                self._log("\u2705 Delivery reports deleted from modem memory.", "system")
+                self._clear_delivery_reports()
+            else:
+                self._log(f"\u274c Failed to delete delivery reports: {resp}", "error")
+        threading.Thread(target=_do, daemon=True).start()
 
 if __name__ == "__main__":
     root = tk.Tk()

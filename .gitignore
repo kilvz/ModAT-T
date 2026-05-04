@@ -22,3 +22,7 @@ inbox.json
 .Trashes
 ehthumbs.db
 Thumbs.db
+
+# Rust output
+target/
+Cargo.lock
